@@ -235,6 +235,7 @@ class SIPInputTransport(BaseInputTransport):
         self._receive_audio_task: asyncio.Task | None = None
         self._receive_video_task: asyncio.Task | None = None
         self._resampler = create_stream_resampler(quality=_RESAMPLER_QUALITY)
+        self._resampler_rates: tuple[int, int] | None = None
         self._streaming = False
         connection.add_event_handler("media_restarted", self._on_media_restarted)
 
@@ -336,6 +337,11 @@ class SIPInputTransport(BaseInputTransport):
                     samples = np.frombuffer(pcm, dtype=np.int16).reshape(-1, rx_channels)
                     pcm = samples.mean(axis=1).astype(np.int16).tobytes()
                 if rx_rate != self.sample_rate:
+                    # A renegotiation can change the call's rate in place,
+                    # and a stream resampler serves one pair of rates.
+                    if self._resampler_rates != (rx_rate, self.sample_rate):
+                        self._resampler = create_stream_resampler(quality=_RESAMPLER_QUALITY)
+                        self._resampler_rates = (rx_rate, self.sample_rate)
                     pcm = await self._resampler.resample(pcm, rx_rate, self.sample_rate)
                     if not pcm:
                         continue
@@ -363,6 +369,7 @@ class SIPOutputTransport(BaseOutputTransport):
         self._transport = transport
         self._connection = connection
         self._resampler = create_stream_resampler(quality=_RESAMPLER_QUALITY)
+        self._resampler_rates: tuple[int, int] | None = None
         connection.add_event_handler("media_restarted", self._on_media_restarted)
 
     async def setup(self, setup: FrameProcessorSetup):
@@ -430,6 +437,11 @@ class SIPOutputTransport(BaseOutputTransport):
         tx_rate = info.tx_sample_rate
         audio = frame.audio
         if tx_rate != frame.sample_rate:
+            # A renegotiation can change the call's rate in place, and a
+            # stream resampler serves one pair of rates.
+            if self._resampler_rates != (frame.sample_rate, tx_rate):
+                self._resampler = create_stream_resampler(quality=_RESAMPLER_QUALITY)
+                self._resampler_rates = (frame.sample_rate, tx_rate)
             audio = await self._resampler.resample(audio, frame.sample_rate, tx_rate)
             if not audio:
                 # The stream resampler is still priming; the frame was
